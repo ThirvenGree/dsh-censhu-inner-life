@@ -27,4 +27,4 @@ jobs:
           node-version: 22
       - run: npm ci --prefix ../dsh-cen-shu-life --ignore-scripts --no-audit --no-fund
       - run: npm run check
-      - run: npm test
+      - run: node --test "test/*.test.js"
