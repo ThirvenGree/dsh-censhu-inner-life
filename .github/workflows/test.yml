@@ -18,6 +18,10 @@ jobs:
           repository: ThirvenGree/dsh-cen-shu-life
           ref: b06f62572af224f87d0a4f2ee9d8b374c34fee36
           path: dsh-cen-shu-life
+      - uses: actions/checkout@v4
+        with:
+          repository: ThirvenGree/dsh-censhu-agency
+          path: dsh-censhu-agency
       - uses: actions/setup-node@v4
         with:
           node-version: 22
