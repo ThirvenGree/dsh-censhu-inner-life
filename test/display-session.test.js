@@ -64,7 +64,85 @@ test('life turn owns the visible session while nested Gemini executes without wa
   assert.equal(d.claimLifeTurn('life',()=>{}),null);
   assert.deepEqual(await d.runGemini({feature:'inner-core'},async()=>({decision:'skip'})),{decision:'skip'});
   assert.deepEqual(events,['Gemini 开始','Gemini 已返回']);release();
-  const queued=d.enqueue(async()=>{});assert.equal(d.claimLifeTurn('life',()=>{}),null);await queued;
+  // 2026-11-19: queued work re-checks before taking the session, so only a display turn already in it blocks the claim.
+  const queued=d.enqueue(async()=>{});const second=d.claimLifeTurn('life',()=>{});assert.ok(second);second();await queued;
+  d.active.set('life',{messageId:'x'});assert.equal(d.claimLifeTurn('life',()=>{}),null);d.active.delete('life');
   assert.ok(d.claimLifeTurn('life',()=>{}));
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('local replay hook crosses isolated LLM scopes but requires exact active session and message',async()=>{
+ let hook,registration,remote=0;const d=new DisplaySession({effect:f=>f(),on:(_name,fn,options)=>{hook=fn;registration=options;return()=>{};}},'.');
+ assert.equal(registration.global,true);assert.equal(registration.prepend,true);
+ const next=()=>{remote++;return 'normal';};assert.equal(hook({sessionId:'other',messages:[]},next),'normal');
+ d.active.set('display',{messageId:'internal',text:'状态同步',intercepted:false});
+ assert.throws(()=>hook({sessionId:'display',messages:[{id:'wrong'}]},next),/来源标记/);
+ for await(const _ of hook({sessionId:'display',messages:[{id:'internal'}]},next)){}
+ assert.equal(remote,1);assert.equal(d.lastIntercept.kind,'local-replay');
+});
+
+test('local display assembly cannot recursively enqueue role enrichment and restores normal assembly',async()=>{
+ const d=new DisplaySession({effect:f=>f(),on:()=>()=>{}},'.');let callback,disposed=0,nextCalls=0;
+ const agent={ctx:{on:(name,fn)=>{assert.equal(name,'system-prompt/assemble');callback=fn;return()=>disposed++;}}};
+ const job={messageId:'display-m'};d.active.set('sid',job);const off=d.localAssembly(agent,'sid',job);
+ const original={sections:[{text:'role'}],contexts:[{text:'memory'}],tools:[{name:'write'}],variables:{identity:'kept'}};
+ const next=()=>{nextCalls++;return original;};const local=await callback(original,{},next);
+ assert.equal(nextCalls,0);assert.deepEqual(local.contexts,[]);assert.equal(original.tools.length,1);
+ d.active.delete('sid');assert.equal(await callback(original,{},next),original);assert.equal(nextCalls,1);off();assert.equal(disposed,1);
+});
+
+import {completedDisplaySources} from '../lib/display-session.js';
+test('unload cancels queued replay and a model request waiting for idle',async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'inner-dispose-'));let idle,called=0;
+ const agent={whenIdle:()=>new Promise(r=>{idle=r;}),followup:()=>called++};
+ const ctx={effect:f=>f(),on:()=>()=>{},get:()=>({resolveAgent:async()=>agent})};
+ try{
+  fs.writeFileSync(path.join(dir,'display-session.json'),JSON.stringify({sessionId:'display'}));
+  const d=new DisplaySession(ctx,dir),request=d.runGemini({feature:'inner-core'},async()=>called++);
+  const queued=d.enqueue(()=>called++);
+  await new Promise(r=>setImmediate(r));d.dispose();idle();
+  await assert.rejects(request,/已卸载/);await assert.rejects(queued,/已卸载/);
+  assert.equal(called,0);assert.equal(d.pendingRuns,0);assert.equal(d.queued,0);
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+test('a reloaded instance refuses orphan replay but lets a later real turn proceed',()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'inner-orphan-'));let hook,remote=0;
+ try{
+  fs.writeFileSync(path.join(dir,'display-session.json'),JSON.stringify({sessionId:'display'}));
+  new DisplaySession({effect:f=>f(),on:(_,fn)=>{hook=fn;return()=>{};}},dir);
+  const old={id:'inner-display:old',role:'user',source:{kind:'censhu-inner-life'}};const next=()=>++remote;
+  assert.throws(()=>hook({sessionId:'display',messages:[old,{role:'user',source:{kind:'runtime-context'}}]},next),/拒绝转交/);
+  assert.equal(hook({sessionId:'display',messages:[old,{id:'new',role:'user',source:{kind:'plugin:dsh-censhu-agency'}}]},next),1);
+  assert.equal(remote,1);
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+test('aborted or interrupted display turns stay pending until a completed local replay',()=>{
+ const turn=(id,reason,answer=true)=>[{type:'turn/start'},{type:'user/message',data:{source:{displayEntryId:id}}},...(answer?[{type:'assistant/message'}]:[]),{type:'turn/end',data:{reason:{kind:reason}}}];
+ const rows=[...turn('failed','error'),...turn('aborted','aborted'),...turn('interrupted','interrupted',false),...turn('ok','completed')];
+ assert.deepEqual(completedDisplaySources(rows).map(x=>x.displayEntryId),['ok']);
+ assert.deepEqual(completedDisplaySources([...rows,...turn('failed','completed')]).map(x=>x.displayEntryId),['ok','failed']);
+});
+
+// 2026-11-19: the agency round shares this session; when it wants the session, queued Gemini calls run without a display turn.
+test('agency wanting the session makes the display yield; calls still run and an active display turn is reported busy',async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'inner-yield-'));let followups=0,idle=Promise.resolve();
+ const agent={status:'idle',followup(){followups++;},whenIdle:()=>idle};
+ const ctx={effect:f=>f(),on:()=>()=>{},get:()=>({resolveAgent:async()=>({agent})})};
+ try{
+  fs.writeFileSync(path.join(dir,'display-session.json'),JSON.stringify({sessionId:'session-life'}));
+  const d=new DisplaySession(ctx,dir);
+  assert.equal(d.wantLifeTurn('other'),null,'only its own session');
+  assert.deepEqual(d.wantLifeTurn('life'),{busy:false},'session- prefix does not matter');
+  let calls=0;assert.equal(await d.runGemini({feature:'inner-state',input:{}},async()=>{calls++;return 'r';}),'r');
+  assert.equal(calls,1);assert.equal(followups,0,'no display turn while the agency waits');
+  await d.sync([],null,{},[]);assert.equal(followups,0,'snapshots wait too');
+  // A call queued before the agency asked: it re-checks when its turn comes.
+  d.agencyWantsUntil=0;let release;idle=new Promise(r=>{release=r;});
+  const queued=d.runGemini({feature:'inner-thoughts',input:{}},async()=>{calls++;return 'q';});
+  await new Promise(r=>setImmediate(r));d.wantLifeTurn('session-life');release();
+  assert.equal(await queued,'q');assert.equal(followups,0);assert.equal(d.pendingRuns,0);
+  d.active.set('session-life',{messageId:'m'});assert.deepEqual(d.wantLifeTurn('session-life'),{busy:true});d.active.delete('session-life');
+  const free=d.claimLifeTurn('session-life',()=>{});assert.ok(free);assert.equal(d.agencyWantsUntil,0,'claimed: the request is used up');free();
+  assert.equal(d.yielding(),false,'after the agency round the display works as before');
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });

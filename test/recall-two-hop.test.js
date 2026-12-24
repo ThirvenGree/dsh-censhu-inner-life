@@ -78,3 +78,12 @@ test('native record revision conflicts remain visible when provider excerpt IDs 
  const {q}=fixture(t,async query=>query===question?[{...seed,records:[{...origin,version:'old'}]}]:[{...evidence,records:[{...origin,version:'changed'}]}]);
  await assert.rejects(q.lookup(question,{sessionId:'qq',judge:async()=>picked(['memory:seed'],'insufficient','memory:seed',cue)}),/原记录版本已变化/);
 });
+
+
+test('temporary failure supplies exact retry request and resumes completed hop',async t=>{
+ const {q}=fixture(t,async query=>query===question?[seed]:[evidence]);let first=0,second=0;
+ const judge=async(_p,_s,input)=>{if(input.hop===1){first++;return picked(['memory:seed'],'insufficient','memory:seed',cue);}if(++second===1)throw Object.assign(Error('proxy EOF'),{httpStatus:500});return picked(['memory:detail']);};
+ let retry;await assert.rejects(q.lookup(question,{sessionId:'qq',requestId:'retry-original',judge}),e=>{retry=e.retryRequest;return retry?.question===question&&retry.requestId==='retry-original';});
+ const {question:query,...options}=retry;const result=await q.lookup(query,{...options,sessionId:'qq',judge});
+ assert.equal(first,1);assert.equal(second,2);assert.equal(result.trace.length,2);
+});

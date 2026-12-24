@@ -59,11 +59,13 @@ test('personal turn keeps its agency decisions with general tools off; internal 
  }finally{if(prev===undefined)delete process.env.DSH_HOME;else process.env.DSH_HOME=prev;fs.rmSync(h,{recursive:true,force:true});}
 });
 
-test('only the bound QQ session bypasses unsupervised memory capture',async()=>{
- const {requiresReviewedCapture}=await import('../lib/isolation.js');
+// 2026-11-21 (user): every session is reviewed-only now; the bound QQ session is still recognised as hers.
+test('the bound QQ session is hers, and no session keeps unsupervised memory capture',async()=>{
+ const {requiresReviewedCapture,isHerSession}=await import('../lib/isolation.js');
  const prev=process.env.DSH_HOME,home=fs.mkdtempSync(path.join(os.tmpdir(),'qq-capture-'));process.env.DSH_HOME=home;
  try{const dir=path.join(home,'characters/censhu');fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,'integration.json'),JSON.stringify({sessionId:'session-qq'}));
- assert.equal(requiresReviewedCapture({session:{id:'qq'}}),true);assert.equal(requiresReviewedCapture('session-other'),false);
+ assert.equal(requiresReviewedCapture({session:{id:'qq'}}),true);assert.equal(requiresReviewedCapture('session-other'),true);
+ assert.equal(isHerSession({session:{id:'qq'}}),true);assert.equal(isHerSession('session-other'),false);
  }finally{if(prev===undefined)delete process.env.DSH_HOME;else process.env.DSH_HOME=prev;fs.rmSync(home,{recursive:true,force:true});}
 });
 
@@ -88,7 +90,7 @@ test('test-workspace sessions may read memory but every memory or role-state wri
       ['censhu_correct_memory',{}],['censhu_agency_diary',{}],['censhu_agency_note',{}],['censhu_personality',{action:'propose'}],['censhu_self_develop',{}],['censhu_inner_life',{action:'keep_private'}],
       ['censhu_private_archive',{action:'save'}],['learn_meme',{}],['meme_update',{}]];
     for(const [name,args] of writes){const r=await run(probe,name,args);assert.equal(r.kind,'deny',name);assert.equal(r.reason,TEST_WRITE_DENIAL);assert.equal(r.guard,TEST_WRITE_DENIAL,name);}
-    const reads=[['engram_search',{query:'x'}],['engram_facts',{entity:'a'}],['engram_profile_edit',{action:'view'}],['mnemon_recall',{}],['mdcg_recall',{}],['memory',{action:'list'}],
+    const reads=[['censhu_find_files',{root:'C:/Users',pattern:'*.txt'}],['censhu_time',{values:[1793462464137],unit:'milliseconds'}],['engram_search',{query:'x'}],['engram_facts',{entity:'a'}],['engram_profile_edit',{action:'view'}],['mnemon_recall',{}],['mdcg_recall',{}],['memory',{action:'list'}],
       ['mcp__openviking__search',{}],['mcp__openviking__read',{}],['mcp__snowluma__qq_memory_query',{}],['douyin_recall',{}],['censhu_question_recall',{}],['censhu_read_memory',{}],
       ['censhu_knowledge_recall',{}],['censhu_life_context',{}],['censhu_personality',{action:'read'}],['censhu_private_archive',{action:'search'}],['memory_review_status',{action:'check'}],
       ['douyin_chat_send',{}],['bili_dm_send',{}],['browser_open',{}]];
@@ -102,4 +104,17 @@ test('test-workspace sessions may read memory but every memory or role-state wri
     if(home===undefined)delete process.env.DSH_HOME;else process.env.DSH_HOME=home;
     fs.rmSync(dir,{recursive:true,force:true});
   }
+});
+
+test('autonomous tools off still permits recovery and current reads, not external execution',async()=>{
+ const {pathToFileURL}=await import('node:url');
+ const policy=await import(process.env.LIFE_PLUGIN_ROOT?pathToFileURL(path.resolve(process.env.LIFE_PLUGIN_ROOT,'lib/tool-semantics.js')):new URL('../../dsh-cen-shu-life/lib/tool-semantics.js',import.meta.url));
+ const prev=process.env.DSH_HOME,dir=fs.mkdtempSync(path.join(os.tmpdir(),'recovery-isolation-'));process.env.DSH_HOME=dir;
+ try{registerPrivateSession('recover-life');let guard;
+ const ctx={cenShuLifeShared:policy,on:()=>()=>{},tools:{guard:fn=>{guard=fn;return ()=>{};}}};
+ const stop=installToolIsolation(ctx,()=>false,()=> 'recover-life'),agent={session:{id:'recover-life'}};
+ for(const name of ['censhu_agency_recovery','censhu_agency_consider','censhu_current_state','censhu_help'])assert.equal(guard({agent,name,arguments:{}}),undefined,name);
+ for(const name of ['exec','write','qq_send_message','browser_direct_navigate'])assert.equal(guard({agent,name,arguments:{}}),PRIVATE_TOOL_DENIAL,name);
+ stop();
+ }finally{if(prev===undefined)delete process.env.DSH_HOME;else process.env.DSH_HOME=prev;fs.rmSync(dir,{recursive:true,force:true});}
 });

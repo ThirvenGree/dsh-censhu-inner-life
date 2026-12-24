@@ -1,8 +1,13 @@
+import {affected,fixAdapter} from './memory-isolation-fixes.mjs';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {fileURLToPath,pathToFileURL} from 'node:url';import {createHash} from 'node:crypto';import {execFileSync} from 'node:child_process';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),home=process.env.DSH_HOME||path.join(os.homedir(),'.dsh'),profile=path.resolve(process.argv[2]||path.join(home,'profiles/desktop'));
 const url=pathToFileURL(path.join(root,'lib/isolation.js')).href;
 const specs=[
-  ["dsh-memory-evolve/lib/index.js",[["async execute(args, exec) {\n      const target = args.target","async execute(args, exec) {\n      if(isProbeWorkspace(exec?.agent?.session?.header?.cwd || exec?.agent?.session?.cwd)) return {ok:false,message:'测试工作区不使用正式记忆工具'};\n      const target = args.target"]]],
+  ["dsh-memory-evolve/lib/index.js",[["async execute(args, exec) {\n      const target = args.target","async execute(args, exec) {\n      if(isProbeWorkspace(exec?.agent?.session?.header?.cwd || exec?.agent?.session?.cwd)) return {ok:false,message:'测试工作区不使用正式记忆工具'};\n      const target = args.target"],
+    // 2026-11-20: her role chats (bound QQ / life-listed desktop sessions), private life and test sessions get only the
+    // session identity from the memory snapshot, not the global memory (a B站 DM rule leaked into a chat about books) nor
+    // memory-evolve's "write memory every turn" closing guidance; her own memory goes through the reviewed write-back.
+    ["  // ⚠️ 2026-08-13 设计反转：不再注入「评审员机制说明」快照段","  // censhu: session identity only for 岑舒's own sessions\n  if (agent && (isPrivateSession(agent) || (() => { try { return requiresReviewedCapture(agent) } catch { return false } })())) return sanitizeSnapshotBody(parts.join('\\n\\n'), { expand: false })\n  // ⚠️ 2026-08-13 设计反转：不再注入「评审员机制说明」快照段"]]],
   [
     "@openviking/dsh-memory-plugin/index.mjs",
     [
@@ -97,8 +102,10 @@ function patchMoodTurnGuard(source){
  return source.replace(modern,(_all,body,comment)=>'if (!stillBound()) {\n'+body+'\n        if (isInternalMessage({source:{kind:lastSrc}})) return\n'+comment);
 }
 const manifest={version:1,protocol:'censhu-private-session-v1',at:Date.now(),files:[]};const plans=[];
+for(const rel of affected)if(!specs.some(([name])=>name===rel))specs.push([rel,[]]);
 for(const [rel,replacements] of specs){const file=path.join(profile,'node_modules',rel);if(!fs.existsSync(file))continue;let source=fs.readFileSync(file,'utf8').replace(/\r\n/g,'\n');
- {for(const [from,to] of replacements){if(source.includes(to))continue;if(!source.includes(from))throw Error('隔离适配不兼容，未写入：'+rel+' / '+from.slice(0,70));source=source.replace(from,to);}if(!source.includes('// censhu-private-session-v1'))source="// censhu-private-session-v1\nimport {isPrivateSession,isInternalMessage,isProbeWorkspace} from "+JSON.stringify(url)+";\n"+source;}
+ {for(const [from,to] of replacements){if(source.includes(to))continue;
+ if(rel==='dsh-memory-evolve/lib/index.js'&&to.includes('sanitizeSnapshotBody')&&source.includes('identityOnlySnapshot(agent)'))continue;if(!source.includes(from))throw Error('隔离适配不兼容，未写入：'+rel+' / '+from.slice(0,70));source=source.replace(from,to);}if(replacements.length&&!source.includes('// censhu-private-session-v1'))source="// censhu-private-session-v1\nimport {isPrivateSession,isInternalMessage,isProbeWorkspace} from "+JSON.stringify(url)+";\n"+source;}
  if(rel==='dsh-feiyu-mood/lib/index.js')source=patchMoodTurnGuard(source);
  // Filter historical synthetic user messages in Engram as well as isolating worker sessions.
  if(rel.startsWith('@kenz1117/')&&!source.includes('|| isInternalMessage(message)'))source=source.replaceAll('message.source?.kind.startsWith("plugin")','(message.source?.kind.startsWith("plugin") || isInternalMessage(message))');
@@ -136,16 +143,18 @@ for(const [rel,replacements] of specs){const file=path.join(profile,'node_module
    '@openviking/dsh-memory-plugin/index.mjs':[['if (skipMemory(session)) return;','session','return;']],
    '@furongjun1999/dsh-memory/lib/hooks.js':[['if (isPrivateSession(session)) return true;','session','return true;']],
    'dsh-mnemon/lib/index.js':[],
+   'dsh-memory-evolve/lib/index.js':[],
    'dsh-memory-evolve/lib/advisor/index.js':[['if (isPrivateSession(session)) return;','session','return;']]
  };
  if(capturePoints[rel]){
-   if(!source.includes('import {requiresReviewedCapture}'))source='import {requiresReviewedCapture} from '+JSON.stringify(url)+';\n'+source;
+   if(!/^import \{[^}]*\brequiresReviewedCapture\b[^}]*\}/m.test(source))source='import {requiresReviewedCapture} from '+JSON.stringify(url)+';\n'+source;
    for(const [anchor,value,exit] of capturePoints[rel]){
      const guarded=anchor+'\n    if (requiresReviewedCapture('+value+')) '+exit;
      if(!source.includes(anchor))throw Error('自动记忆采集入口未找到：'+rel);
      source=source.split(guarded).join(anchor).split(anchor).join(guarded);
    }
  }
+ if(affected.includes(rel))source=fixAdapter(rel,source,url);
  plans.push({file,source});manifest.files.push({file,hash:createHash('sha256').update(source).digest('hex')});
 }
 const coordinator=path.join(profile,'node_modules/dsh-cen-shu-life/lib/adapter-coordination.js');

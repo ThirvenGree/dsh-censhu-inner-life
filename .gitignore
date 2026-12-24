@@ -10,3 +10,4 @@ config.json
 *-tests.txt
 *-test.txt
 *result*.txt
+*.before-*

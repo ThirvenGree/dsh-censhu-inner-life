@@ -38,3 +38,12 @@ test('routine context omits raw provenance while persisted objects keep it',()=>
 test('shared life projection follows contextual selection rather than highest salience',()=>{
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'thought-selection-'));try{const dir=path.join(home,'censhu-inner-life');fs.mkdirSync(dir);const now=Date.now(),low=applyThoughtChanges([],value([{...subject(),salience:1}]),now).items[0],high={...low,id:'unrelated',subject:'另一件不相关的事',salience:100};fs.writeFileSync(path.join(dir,'thoughts.json'),JSON.stringify({version:1,items:[low,high],selection:{ids:['book'],expiresAt:now+60000}}));const e=new LifeEngine({home,now:()=>now});assert.deepEqual(e.life().thoughts.map(x=>x.id),['book']);assert.doesNotMatch(innerStateContext(home,now),/另一件不相关的事/);assert.equal(readThoughts(home,now+61000).length,2);}finally{fs.rmSync(home,{recursive:true,force:true});}
 });
+
+test('pending proposals wait for agency; slow recall refreshes life facts and disposal cannot save errors',async()=>{
+ const home=fs.mkdtempSync(path.join(os.tmpdir(),'thought-owner-')),old=process.env.DSH_HOME;process.env.DSH_HOME=home;
+ const dir=path.join(home,'censhu-agency');fs.mkdirSync(dir);fs.writeFileSync(path.join(dir,'control.json'),JSON.stringify({version:2,sessionId:'role'}));
+ let stage=0,calls=0,writes=0,now=100000;const core={config:{enabled:true,thoughtsEnabled:true,maxThoughtsDaily:10},sourceId:()=> 'role',now:()=>now,date:()=> 'day',record:{entries:[]},read:(_n,f)=>structuredClone(f),write:()=>{writes++;},life:{status:()=>({life:{activity:stage?'整理完成':'整理中'},activity:{at:stage},events:[]}),personalitySources:async()=>{stage=1;now+=1000;return {memories:[]};},judge:async(_p,_s,input)=>{calls++;assert.equal(input.life.activity,'整理完成');assert.equal(input.now,101000);return {decision:'skip',reason:'暂时保留',targetIds:[],selectedIds:[],allowCreate:false,nextMinutes:30};}}};
+ try{const t=new Thoughts(core);t.propose('想重新想想');await t.tick();assert.equal(calls,0);await t.tick(true);assert.equal(calls,1);assert.equal(t.record.inputAt,101000);
+ core.life.personalitySources=async()=>{core.disposed=true;throw Error('cancelled');};const before=writes;await t.tick(true);assert.equal(writes,before+1,'only pre-await judging write; no disposed retry write');
+ }finally{if(old===undefined)delete process.env.DSH_HOME;else process.env.DSH_HOME=old;fs.rmSync(home,{recursive:true,force:true});}
+});

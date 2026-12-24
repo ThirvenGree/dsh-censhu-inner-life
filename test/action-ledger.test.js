@@ -2,7 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {ActionLedger} from '../lib/action-ledger.js';
 import {spawnSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
-const {isReadOnlyTool}=await import(process.env.LIFE_PLUGIN_ROOT?pathToFileURL(path.resolve(process.env.LIFE_PLUGIN_ROOT,'lib/tool-semantics.js')):new URL('../../dsh-cen-shu-life/lib/tool-semantics.js',import.meta.url));
+const {isReadOnlyTool,isRepeatableControlTool}=await import(process.env.LIFE_PLUGIN_ROOT?pathToFileURL(path.resolve(process.env.LIFE_PLUGIN_ROOT,'lib/tool-semantics.js')):new URL('../../dsh-cen-shu-life/lib/tool-semantics.js',import.meta.url));
 test('a fresh Node process cannot repeat a completed external action or a crash-uncertain action',()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'inner-process-'));
  try{
@@ -89,5 +89,37 @@ test('missing, failed and invalid shared policies conservatively track an operat
    assert.equal(ledger.claim(exec),undefined);ledger.settle(exec,{isError:true});
    assert.match(ledger.claim({...exec,callId:'retry'}),/uncertain/);
   }
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+ test('recovery receipt retry is repeatable but external uncertain writes remain blocked',async()=>{
+ const {lifeActionGate}=await import('../lib/action-ledger.js');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'recovery-ledger-'));
+ let gate,post;const agent={session:{id:'life'},ctx:{on(_event,fn){post=fn;return ()=>{};}}};
+ const ctx={cenShuLifeShared:{isReadOnlyTool,isRepeatableControlTool},tools:{guard(fn){gate=fn;return ()=>{};}}};
+ const service=lifeActionGate(ctx,dir,{claimLifeTurn:()=>()=>{}},()=>'life');
+ try{
+  const recovery={name:'censhu_agency_recovery',arguments:{recoveryId:'batch'},callId:'one',agent};
+  assert.match(gate(recovery),/没有已接管/);
+  const release=service.claim(agent,'task',()=>true,()=>{});
+  assert.equal(gate(recovery),undefined);await post(recovery,{isError:true},async()=>({kind:'accept'}));
+  assert.equal(gate({...recovery,callId:'retry'}),undefined);
+  const write={name:'write',arguments:{path:'x'},callId:'write',agent};
+  assert.equal(gate(write),undefined);await post(write,{isError:true},async()=>({kind:'accept'}));
+  assert.match(gate({...write,callId:'retry-write'}),/uncertain/);
+  release();assert.match(gate(recovery),/没有已接管/);
+ }finally{service.dispose();fs.rmSync(dir,{recursive:true,force:true});}
+ });
+
+test('legacy recovery-only ledger entries do not hide unknown external actions',()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'legacy-recovery-'));
+ try{
+  const old=new ActionLedger(dir,'agency:old');
+  old.claim({name:'censhu_agency_recovery',arguments:{recoveryId:'old'},callId:'recovery'});
+  old.claim({name:'write',arguments:{path:'x'},callId:'write'});
+  const current=new ActionLedger(dir,'agency:old',exec=>isReadOnlyTool(exec)||isRepeatableControlTool(exec));
+  assert.deepEqual(current.view().map(x=>x.name),['write']);
+  assert.equal(Object.keys(current.read().actions).length,2,'preserve original audit records');
+  assert.match(current.claim({name:'write',arguments:{path:'x'},callId:'new'}),/pending/);
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });

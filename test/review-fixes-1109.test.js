@@ -6,7 +6,7 @@ import {testSessionWrite} from '../lib/tool-isolation.js';
 // 2026-11-09: fixes from the full review of the plugin.
 const diary={feeling:'有一点怀念',reflection:'票根留在书里，看到它就想起旧书的味道',intention:'先夹回书里',behaviorHint:'慢一点',validMinutes:90,nextReflectionMinutes:60,windowEndMinutes:120,shareDecision:'private',action:'none',memoryCandidate:''};
 const attention={decision:'attend',reason:'旧票根值得停下来想一会',delayMinutes:60,windowEndMinutes:120};
-const audit={valid:true,reason:'感受属于自身反思',remember:false,memoryText:'',evidence:'',importance:0,newFeeling:false,confidence:95};
+const audit={timing:{validMinutes:20,nextReflectionMinutes:17,windowEndMinutes:24},valid:true,reason:'感受属于自身反思',remember:false,memoryText:'',evidence:'',importance:0,newFeeling:false,confidence:95};
 async function fixture(reflected,fn){
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'inner-review-')),dir=path.join(home,'censhu-inner-life');fs.mkdirSync(dir,{recursive:true});
  let now=Date.parse('2026-10-30T09:00:00+08:00');let gap=false;
@@ -23,11 +23,11 @@ test('the fields a diary may carry are kept',()=>{
  const v=validateReflection({...diary,diaryImages:[{id:'x',caption:'c'}],readingNotes:[{title:'t'}],supersedesIds:['a']});
  assert.deepEqual(v.diaryImages,[{id:'x',caption:'c'}]);assert.deepEqual(v.readingNotes,[{title:'t'}]);assert.deepEqual(v.supersedesIds,['a']);assert.equal(v.validMinutes,90);
 });
-const agency=(home,core)=>{const dir=path.join(home,'censhu-agency');fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,'owner.json'),JSON.stringify({sessionId:'session-main',until:core.now()+86400000}));};
+const agency=(home,core)=>{const dir=path.join(home,'censhu-agency');fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,'control.json'),JSON.stringify({version:2,sessionId:'session-main'}));fs.writeFileSync(path.join(dir,'owner.json'),JSON.stringify({sessionId:'session-main',until:core.now()+86400000}));};
 test('a diary written by agency reaches the mood through its reflection',()=>fixture(diary,async({core,sent,home,advance})=>{
  agency(home,core);core.ingest();receiveDiary(core,{run:'r1',sessionId:'session-main',reflection:'今天看的那段话让我想了很久',eventIds:['book'],observationIds:[]});advance(25*60000);
  await tickWithAgency(core,core.tick.bind(core),{ingested:true});
- assert.deepEqual(core.record.entries[0].mood,{qualitative:true,diary:true,feeling:'今天看的那段话让我想了很久'});assert.equal(sent.length,1);
+ {const m=core.record.entries[0].mood;assert.deepEqual([m.qualitative,m.diary,m.feeling],[true,true,'今天看的那段话让我想了很久']);}assert.equal(sent.length,1);
 }));
 test('a diary written by agency with no observation also reaches the mood',()=>fixture(diary,async({core,sent,home,advance})=>{
  agency(home,core);core.ingest();core.record.queue=[];receiveDiary(core,{run:'r2',sessionId:'session-main',reflection:'没有对应事件的一段想法',eventIds:[],observationIds:[]});advance(25*60000);

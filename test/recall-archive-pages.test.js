@@ -11,6 +11,11 @@ test('a private result pages across chunks, rejects replacement and stays inacce
  const core={dir,read:(_,v)=>v,write(){},record:{entries:[]},config:{enabled:true,maxDeliberationsDaily:15},life:{status:()=>({}),personalitySources:()=>({})},date:()=>'today',now:()=>1};
  const q=new QuestionRecall(core),opt={sessionId:'life',privateScope:true,requestId:'r',judge:async(_p,_s,{candidates})=>({decision:'proceed',reason:'test',selectedIds:[candidates[0].id]})};
  const first=await q.lookup('窗台',opt),page={...opt,sourceId:first.matches[0].id,sourceVersion:first.sourceVersion,offset:3000};
+ assert.equal(first.matches[0].readRequest.question,'窗台');assert.equal(first.matches[0].readRequest.requestId,'r');
+ const next=first.matches[0].nextReadRequest;
+ assert.equal(next.offset,1000);assert.equal(next.sourceVersion,first.sourceVersion);
+ const {question,...readOptions}=next;
+ assert.equal((await q.lookup(question,{...opt,...readOptions})).matches[0].sourceOffset,1000);
  assert.equal((await q.lookup('窗台',page)).matches[0].text,'后半原文');
  await assert.rejects(q.lookup('窗台',{...page,privateScope:false,sessionId:'qq'}));
  fs.writeFileSync(path.join(row.path,'note.md'),'替换');

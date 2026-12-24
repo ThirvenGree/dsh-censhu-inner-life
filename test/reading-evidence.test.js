@@ -14,3 +14,12 @@ test('reading notes require a matching successful page observation from this run
  assert.match(diaryText({at:1,reflection:'对照了日期',readingNotes:notes}),/铅笔日期/);
  assert.deepEqual(new ReadingEvidence().verify(notes),[]);
 });
+
+test('a question can quote a page without writing a reading note; whitespace and tool provenance are exact',()=>{
+ const reader=new ReadingEvidence();
+ const event=(type,data)=>reader.observe('s',{type,data});
+ event('tool/call',{callId:'a',name:'browser_direct_inspect',arguments:{action:'observe'}});
+ event('tool/result',{message:{toolCallId:'a',content:[{type:'text',text:'落款　林知遥'},{type:'text',text:'下一行'}]}});
+ assert.deepEqual(reader.sourceOf('落款　林知遥'),{kind:'page',id:'s:a',quote:'落款　林知遥'});
+ for(const q of ['落款 林知遥','林知遥 下一行','我猜这是他的真名','s:a'])assert.equal(reader.sourceOf(q),null);
+});

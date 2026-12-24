@@ -1,8 +1,29 @@
+import {tickWithAgency} from '../lib/inner-agency.js';
+import {diaryText} from '../lib/display-session.js';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {InnerLife,validateReflection,validateConfig} from '../lib/core.js';import {parseDiary} from '../lib/dsh-worker.js';import {guard} from '../lib/host.js';
 const diary={feeling:'有一点怀念',reflection:'票根留在书里，看到它就想起旧书的味道',intention:'先夹回书里，之后再想',behaviorHint:'说话可以慢一点',validMinutes:90,nextReflectionMinutes:60,windowEndMinutes:120,shareDecision:'private',action:'none',memoryCandidate:''};
 const attention={decision:'attend',reason:'旧票根值得停下来想一会',delayMinutes:60,windowEndMinutes:120};
 const audit={valid:true,reason:'感受属于自身反思，不是用户事实',remember:false,memoryText:'',evidence:'',importance:0,newFeeling:false,moodDelta:0,dims:{happy:0,calm:0,sad:0},confidence:95};
+for(const [quote,valid] of [['一张旧票根',true],['她自己猜测的日期',false]]){
+ test('独处仅留下问题，原文核验后再审核并展示：'+quote,()=>fixture(async({core,life})=>{
+  const question='这张票是哪一年的？';let reviewed;
+  core.reflect=async()=>({...diary,feeling:'',reflection:'',intention:'',behaviorHint:'',question,questionQuote:quote,
+   readingNotes:[{title:'自拟标题',takeaway:'她自己猜测的日期'}],questionSource:{kind:'fake',quote}});
+  life.judge=async(_prompt,_schema,input)=>{if(!input.candidate)return attention;reviewed=structuredClone(input.candidate);return audit;};
+  await core.tick({force:true});assert.ok(reviewed);assert.equal(reviewed.question,question);
+  const entry=core.record.entries[0];assert.equal(entry.question,question);assert.equal(entry.questionQuote,valid?quote:undefined);
+  assert.equal(reviewed.questionSource?.id,valid?'life:1':undefined);
+  assert.ok(diaryText(entry).includes(question));assert.equal(diaryText({...entry,readingNotes:[]}).includes(quote),valid);
+  assert.equal(entry.shareState,'private');assert.equal(entry.mood,undefined);assert.equal(entry.memory,undefined);
+ }));
+}
+test('agency ownership queues voluntary reflection until chosen, then resumes once',()=>fixture(async({core,dir,calls,reflections})=>{
+ const previous=process.env.DSH_HOME;process.env.DSH_HOME=dir;
+ const control=path.join(dir,'censhu-agency');fs.mkdirSync(control,{recursive:true});
+ fs.writeFileSync(path.join(control,'control.json'),JSON.stringify({version:2,sessionId:'session-main'}));fs.writeFileSync(path.join(control,'owner.json'),JSON.stringify({sessionId:'session-main',until:Date.now()+60000}));
+ try{const innerDir=path.join(dir,'censhu-inner-life');fs.mkdirSync(innerDir);core.dir=innerDir;const native=core.tick.bind(core);core.tick=args=>tickWithAgency(core,native,args);core.record.nextAt=0;await core.tick();assert.equal(calls(),0);assert.ok(core.record.queue.length);core.record.agencyReflectionRequested={id:'chosen',at:core.now()};await core.tick();assert.equal(reflections(),1);assert.equal(core.record.agencyReflectionRequested,undefined);await core.tick();assert.equal(reflections(),1);}finally{if(previous===undefined)delete process.env.DSH_HOME;else process.env.DSH_HOME=previous;}
+}));
 async function fixture(fn){const dir=fs.mkdtempSync(path.join(os.tmpdir(),'inner-life-'));let now=Date.parse('2026-10-30T09:00:00+08:00'),rows=[{sequence:1,id:'life:1',kind:'event-start',at:now,data:{eventId:'book',name:'旧票根',stageText:'整理旧书时找到一张旧票根'}}],calls=0,reflections=0,effects=0;
  const life={contract:'censhu.life-integration',version:2,status:()=>({enabled:true,sessionIds:['session-main'],timezone:'Asia/Shanghai',life:{activity:'休息'},mood:{ok:true,mood:70,dims:{happy:1}},drawing:{items:[]}}),changesSince:cursor=>({contract:'censhu.life-changes',version:1,cursor:rows.at(-1)?.sequence||0,items:rows.filter(x=>x.sequence>cursor)}),snapshot:()=>({context:'原有人设与生活',memories:[]}),judge:async(_prompt,_schema,input)=>{calls++;return input.candidate?audit:attention;},submitInnerResult:()=>{effects++;return {memory:'none',mood:'none'};}};
  const options={dir,life,now:()=>now,random:()=>.4,reflect:async()=>{reflections++;return diary;}};const core=new InnerLife(options);
@@ -48,8 +69,9 @@ test('busy source queues the reflection without spending a reflection quota or r
  core.reflect=async()=>{throw Object.assign(Error('busy'),{code:'INNER_BUSY'});};await core.tick({force:true});assert.equal(core.count().reflections,0);assert.equal(core.count().judgments,1);assert.equal(core.record.failures||0,0);assert.equal(core.record.attempt.phase,'reflect');
  core.reflect=async()=>diary;advance(31000);await core.tick();assert.equal(core.count().judgments,1);assert.equal(core.count().reflections,1);assert.equal(calls(),2);assert.equal(core.record.entries.length,1);
 }));
-test('late audit preserves the original diary time without reviving expired mood or sharing',()=>fixture(async({core,life,advance,now})=>{
- let audits=0;core.reflect=async()=>({...diary,validMinutes:1,shareDecision:'offer'});life.judge=async(_p,_s,input)=>{if(!input.candidate)return attention;if(++audits===1)throw Error('network');return {...audit,newFeeling:true,moodDelta:2};};const generatedAt=now();await core.tick({force:true});advance(20*60000);await core.tick();const entry=core.record.entries[0];assert.equal(entry.at,generatedAt);assert.equal(entry.shareState,'expired');assert.equal(entry.mood,undefined);assert.equal(core.context({sessionId:'main'}).context,'');
+// 2026-12-07 (用户：处理新感受的问题): the feeling of a diary reviewed after its window still reaches the mood, marked with when it was written; sharing stays expired
+test('late audit preserves the original diary time; the feeling still reaches the mood, sharing does not',()=>fixture(async({core,life,advance,now})=>{
+ let audits=0;core.reflect=async()=>({...diary,validMinutes:1,shareDecision:'offer'});life.judge=async(_p,_s,input)=>{if(!input.candidate)return attention;if(++audits===1)throw Error('network');return {...audit,newFeeling:true,moodDelta:2};};const generatedAt=now();await core.tick({force:true});advance(20*60000);await core.tick();const entry=core.record.entries[0];assert.equal(entry.at,generatedAt);assert.equal(entry.shareState,'expired');assert.equal(entry.mood.diary,true);assert.equal(entry.mood.writtenAt,generatedAt);assert.equal(core.context({sessionId:'main'}).context,'');
 }));
 
 
@@ -84,7 +106,7 @@ test('already queued ordinary event cannot score without independent reflection 
 }));
 test('a reviewed diary reaches the mood once as its own feeling',()=>fixture(async({core,life})=>{
  const requests=[];life.submitInnerResult=request=>{requests.push(structuredClone(request));return {mood:'queued'};};
- await core.tick({force:true});const row=core.record.entries[0];assert.deepEqual(row.mood,{qualitative:true,diary:true,feeling:diary.feeling});assert.equal(row.moodAudit.decision,'no-new-feeling');assert.equal(requests.length,1);assert.equal(requests[0].mood.diary,true);
+ await core.tick({force:true});const row=core.record.entries[0];assert.deepEqual({...row.mood,writtenAt:undefined,about:undefined},{qualitative:true,diary:true,feeling:diary.feeling,writtenAt:undefined,about:undefined});assert.ok(Number.isFinite(row.mood.writtenAt));assert.ok(Array.isArray(row.mood.about));assert.equal(row.moodAudit.decision,'no-new-feeling');assert.equal(requests.length,1);assert.equal(requests[0].mood.diary,true);
  await core.applyEffects(row);assert.equal(requests.length,1,'an applied diary is not submitted again');
 }));
 test('own mood receipts and chat-time mood changes are absorbed into baseline without reenqueuing',()=>fixture(async({core,life,rows,now,advance})=>{
@@ -153,12 +175,20 @@ test('schedule distinguishes future plan, retry, and unfinished review from dail
  core.record.retryAt=now()+60000;assert.equal(core.view().schedule.state,'retry');assert.equal(core.view().schedule.nextAt,core.record.retryAt);
 }));
 
+test('the way of spending solitude is drawn from the chances she has, not her single pick',()=>fixture(async({core,life,rows,now,effects})=>{
+ rows.length=0;core.random=()=>0.9;
+ core.record.entries.push({id:'old-recall',at:now()-86400000,expiresAt:now()-1000,reviewedAt:now()-86400000,feeling:'那天的旧书',reflection:'曾在书中留下一张票根',intention:'',shareState:'private'});
+ life.judge=async(_p,_s,input)=>input.candidate?audit:{...attention,activity:'experience',activityChances:{experience:60,recall:40,browse:0},recallTopic:'旧书里的票根',focusIds:[],recallIds:['old-recall'],observationDecisions:[]};
+ core.reflect=async({input})=>{assert.equal(input.recollectionPlan.activity,'recall');return {...diary,action:'recall',intention:''};};
+ await core.tick({force:true});assert.equal(core.record.entries.at(-1).recollectionPlan.activity,'recall');
+ assert.deepEqual(core.record.lastDecision.activityDraw,{leaning:'experience',chances:{experience:60,recall:40,...(core.config.autonomousTools?{browse:0}:{})},activity:'recall',drawn:true});
+}));
 test('Gemini can choose recollection without new events and pass selected old diaries to the worker',()=>fixture(async({core,life,rows,now,effects})=>{
  rows.length=0;
  core.record.entries.push({id:'old-recall',at:now()-86400000,expiresAt:now()-1000,reviewedAt:now()-86400000,feeling:'那天的旧书',reflection:'曾在书中留下一张票根',intention:'',shareState:'private'});
  life.judge=async(_p,_s,input)=>input.candidate?audit:{...attention,activity:'recall',recallTopic:'想翻翻旧书里的票根',focusIds:[],recallIds:['old-recall'],observationDecisions:[]};
  core.reflect=async({input,previous})=>{assert.equal(input.recollectionPlan.activity,'recall');assert.equal(input.recollectionPlan.topic,'想翻翻旧书里的票根');assert.equal(input.observations.length,0);assert.equal(previous[0].id,'old-recall');assert.equal(previous[0].active,false);return {...diary,action:'recall',intention:'以后再看看那张票根'};};
- await core.tick({force:true});const row=core.record.entries.at(-1);assert.equal(row.action,'recall');assert.equal(row.recollectionPlan.activity,'recall');assert.deepEqual(row.recallIds,['old-recall']);assert.equal(effects(),0);assert.equal(core.record.deliveries.length,0);
+ await core.tick({force:true});const row=core.record.entries.at(-1);assert.equal(row.action,'recall');assert.equal(row.recollectionPlan.activity,'recall');assert.deepEqual(row.recallIds,['old-recall']);assert.equal(row.mood?.diary,true,'quiet thinking with nothing new observed still reaches the mood (2026-12-07)');assert.equal(effects(),1);assert.equal(core.record.deliveries.length,0);
 }));
 
 test('malformed recollection choices do not start reflection or acknowledge new observations',()=>fixture(async({core,life,reflections})=>{life.judge=async()=>({...attention,activity:'invented',recallTopic:''});await core.tick({force:true});assert.equal(reflections(),0);assert.equal(core.record.queue[0].state,'pending');assert.match(core.record.error,/回忆选择格式无效/);}));
@@ -188,4 +218,13 @@ test('wall clock recovery retains action identity and historical diary times, re
  assert.equal(v.status,'scheduled');assert.equal(core.record.attempt.id,'same-run');assert.equal(core.record.attempt.startedAt,startedAt);
  assert.equal(core.record.attempt.input.now,core.now());assert.equal(core.record.attempt.input.weather.summary,'今日雨');assert.equal(core.record.attempt.snapshot,undefined);
  assert.equal(core.record.actions[0].callId,'uncertain-image');assert.equal(core.record.entries[0].shareState,'expired');
+}));
+
+test('legacy unfinished reflection waits for explicit agency resume without losing its identity',()=>fixture(async({core,dir,life,reflections})=>{
+ const old=process.env.DSH_HOME;process.env.DSH_HOME=dir;const control=path.join(dir,'censhu-agency');fs.mkdirSync(control);
+ fs.writeFileSync(path.join(control,'control.json'),JSON.stringify({version:2,sessionId:'session-main'}));
+ try{core.ingest();const innerDir=path.join(dir,'censhu-inner-life');fs.mkdirSync(innerDir);core.dir=innerDir;const native=core.tick.bind(core);core.tick=args=>tickWithAgency(core,native,args);core.record.attempt={id:'legacy',phase:'attention',sourceId:core.sourceId(),signature:core.signature(),startedAt:core.now(),ids:core.record.queue.map(x=>x.id),input:{observations:[],reflectionCatalog:[],previous:[]}};
+ await core.tick();assert.equal(reflections(),0);assert.equal(core.record.attempt.id,'legacy');assert.equal(core.requestAgencyReflection({id:'chosen'}).status,'queued-resume');
+ await core.tick();assert.equal(reflections(),1);assert.equal(core.record.entries[0].id,'legacy');
+ }finally{if(old===undefined)delete process.env.DSH_HOME;else process.env.DSH_HOME=old;}
 }));
